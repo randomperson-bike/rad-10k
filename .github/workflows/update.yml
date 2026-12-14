@@ -1,0 +1,56 @@
+name: Dashboard aktualisieren
+
+on:
+  schedule:
+    - cron: "23 * * * *"   # stündlich, Zeit in UTC; GitHub startet geplante Läufe oft ein paar Minuten später
+  workflow_dispatch:         # Knopf „Run workflow“ unter Actions
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write             # nur für den Schritt „Zeitplan aktiv halten“
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fahrten von Strava holen
+        run: python3 scripts/fetch_strava.py
+        env:
+          STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
+          STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      # GitHub pausiert Zeitpläne in Repos ohne Aktivität nach 60 Tagen.
+      # Das erneute Aktivieren über die API setzt diese Frist zurück.
+      - name: Zeitplan aktiv halten
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: gh api --method PUT "repos/${{ github.repository }}/actions/workflows/update.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

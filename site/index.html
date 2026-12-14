@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>10.000 km</title>
+  <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="10.000 km">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="app">
+    <header class="top">
+      <h1 id="title">10.000 km</h1>
+      <p class="meta" id="updated">Lade Daten …</p>
+    </header>
+
+    <div id="notices"></div>
+
+    <section class="card hero" aria-labelledby="hero-label">
+      <p class="eyebrow" id="hero-label">Gefahren</p>
+      <p class="hero-figure"><span id="total">–</span><span class="unit">km</span></p>
+      <p class="hero-sub" id="hero-sub"></p>
+      <div class="meter" id="meter" role="img">
+        <div class="meter-fill" id="meter-fill"></div>
+        <div class="meter-plan" id="meter-plan"><span id="meter-plan-label"></span></div>
+      </div>
+      <p class="status" id="status"></p>
+    </section>
+
+    <section class="tiles" id="tiles" aria-label="Kennzahlen"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Kilometer über das Jahr</h2>
+        <div class="legend" id="legend-cum"></div>
+      </div>
+      <div class="chart" id="chart-cum"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Kilometer pro Monat</h2>
+        <div class="legend" id="legend-month"></div>
+      </div>
+      <div class="chart" id="chart-month"></div>
+      <details class="table-view">
+        <summary>Monatswerte als Tabelle</summary>
+        <div class="table-wrap"><table id="table-month"></table></div>
+      </details>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2>Indoor und draußen</h2>
+        <div id="split"></div>
+      </section>
+      <section class="card">
+        <h2>Meilensteine</h2>
+        <ol class="milestones" id="milestones"></ol>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Letzte Fahrten</h2>
+      <div class="table-wrap"><table class="recent" id="recent"></table></div>
+    </section>
+
+    <footer id="footer"></footer>
+  </main>
+  <div class="tooltip" id="tooltip" role="status" hidden></div>
+</body>
+</html>

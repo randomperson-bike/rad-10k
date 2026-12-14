@@ -1,0 +1,6 @@
+{
+  "goal_km": 10000,
+  "year": 2027,
+  "sport_types": ["Ride", "VirtualRide", "GravelRide", "MountainBikeRide"],
+  "timezone": "Europe/Berlin"
+}

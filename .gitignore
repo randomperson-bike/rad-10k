@@ -1,0 +1,8 @@
+# Zugangsdaten – niemals committen
+.env
+
+# Wird lokal bzw. im GitHub-Job erzeugt
+site/data.json
+
+__pycache__/
+*.pyc
