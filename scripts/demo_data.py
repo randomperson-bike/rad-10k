@@ -15,6 +15,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_strava as fs  # noqa: E402
 
+DEMO_DAYS = 560   # Standard: Start vor gut anderthalb Jahren; Aufruf mit Zahl ändert das
+
 
 def activity(act_id: int, sport: str, km: float, local: datetime, speed: float,
              elevation: float, trainer: bool = False) -> dict:
@@ -62,11 +64,13 @@ def fake_activities(first: date, last: date, seed: int = 7) -> list[dict]:
 
 
 def main() -> None:
-    cfg = fs.load_config()
-    year = fs.target_year(cfg)
-    last = min(date.today(), date(year, 12, 31))
-    acts = fake_activities(date(year - 1, 1, 1), last)
-    fs.write_payload(fs.build_payload(acts, cfg, year, source="demo"))
+    """Simuliert eine Weltumrundung, die vor DEMO_DAYS Tagen begonnen hat."""
+    days = int(sys.argv[1]) if len(sys.argv) > 1 else DEMO_DAYS
+    cfg = dict(fs.load_config())
+    start = date.today() - timedelta(days=days)
+    cfg["start_date"] = start.isoformat()
+    acts = fake_activities(start, date.today())
+    fs.write_payload(fs.build_payload(acts, cfg, source="demo"))
 
 
 if __name__ == "__main__":

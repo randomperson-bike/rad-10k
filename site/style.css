@@ -9,16 +9,21 @@
   --grid: #e1e0d9;
   --axis: #c3c2b7;
   --border: rgba(11, 11, 11, 0.10);
-  --series-1: #2a78d6;      /* dieses Jahr */
-  --series-in: #eb6834;     /* Indoor (Zwift) */
+  --series-1: #2a78d6;      /* gefahrene Strecke */
+  --series-in: #eb6834;     /* indoor (Rolle) */
   --series-out: #1baf7a;    /* draußen (Garmin) */
   --good: #0ca30c;
   --good-text: #006300;
   --serious: #ec835a;
   --warning: #fab219;
-  --prev: color-mix(in srgb, var(--series-1) 40%, var(--surface-1));
   --plan: var(--text-secondary);
   --track: color-mix(in srgb, var(--series-1) 18%, var(--surface-1));
+  /* Globus: nur einfache Farbwerte, die Grafikbibliothek kann kein color-mix */
+  --globe-sea: #d7e3f1;
+  --globe-land: #a9b9cb;
+  --globe-atmo: #8fbbf3;
+  --route-rest: rgba(82, 81, 78, 0.45);
+  --route-station: #a3a29b;
   --radius: 14px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -39,6 +44,11 @@
     --series-out: #199e70;
     --good-text: #0ca30c;
     --track: color-mix(in srgb, var(--series-1) 26%, var(--surface-1));
+    --globe-sea: #142131;
+    --globe-land: #4a5d75;
+    --globe-atmo: #2f6fc4;
+    --route-rest: rgba(195, 194, 183, 0.40);
+    --route-station: #6d6c66;
   }
 }
 
@@ -107,40 +117,72 @@ h2 { font-size: 15px; font-weight: 600; }
   color: var(--text-secondary);
   margin-left: 0.25em;
 }
-.hero-sub { font-size: 16px; color: var(--text-secondary); }
+.hero-sub { font-size: 16px; color: var(--text-secondary); margin-bottom: 16px; }
+.where { font-size: 14px; color: var(--text-secondary); margin-top: 10px; }
 
-.meter {
-  position: relative;
-  height: 12px;
-  margin: 40px 0 14px;
-  border-radius: 6px;
-  background: var(--track);
+.hero { display: grid; gap: 8px 24px; }
+@media (min-width: 900px) {
+  .hero { grid-template-columns: minmax(300px, 380px) 1fr; align-items: center; }
+  .hero-text { padding-left: 6px; }
+  .route-bar { grid-column: 1 / -1; }
 }
-.meter-fill {
-  height: 100%;
-  width: 0;
-  border-radius: 6px;
-  background: var(--series-1);
-  transition: width 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+
+/* ---------- 3D-Globus ---------- */
+.globe-wrap { position: relative; min-width: 0; }
+.globe {
+  height: clamp(340px, 92vw, 420px);
+  touch-action: pan-y;
+  cursor: grab;
+  overflow: hidden;
 }
-.meter-plan {
+@media (min-width: 900px) { .globe { height: clamp(460px, 58vh, 600px); } }
+.globe:active { cursor: grabbing; }
+.globe-fallback { display: grid; place-items: center; height: 100%; margin: 0; padding: 24px; text-align: center; color: var(--text-secondary); }
+.globe-btn {
   position: absolute;
-  top: -7px;
-  bottom: -7px;
-  width: 2px;
-  margin-left: -1px;
-  border-radius: 1px;
-  background: var(--text-primary);
-}
-.meter-plan span {
-  position: absolute;
-  bottom: calc(100% + 5px);
-  left: 0;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  font-size: 12.5px;
+  right: 6px;
+  bottom: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
   color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
+.globe-btn:hover { color: var(--text-primary); }
+/* Marker auf dem Globus: äußeres Element sitzt genau auf dem Punkt, der Inhalt wird versetzt */
+.globe-mark { position: relative; width: 0; height: 0; pointer-events: none; }
+.globe-mark > span { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.globe-bike {
+  font-size: 30px;
+  line-height: 1;
+  transform: translate(-50%, -92%) scaleX(-1);   /* steht auf der Route und fährt nach Osten */
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4));
+}
+.globe-label {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.globe-label.next { transform: translate(9px, -50%); }
+.globe-label.home { transform: translate(calc(-100% - 9px), -50%); color: var(--text-secondary); font-weight: 500; }
+
+/* ---------- Etappen-Leiste ---------- */
+.route-bar { margin-top: 6px; }
+.route-wrap { position: relative; padding-top: 26px; }
+.route-track { display: flex; gap: 2px; height: 10px; }
+.route-seg { position: relative; min-width: 0; border-radius: 5px; background: var(--track); overflow: hidden; }
+.route-fill { height: 100%; background: var(--series-1); border-radius: 5px 0 0 5px; transition: width 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.route-bike { position: absolute; top: 0; transform: translateX(-50%) scaleX(-1); font-size: 20px; line-height: 1; }
+.route-labels { display: flex; gap: 2px; margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+.route-labels span { min-width: 0; overflow: hidden; white-space: nowrap; }
+.route-labels span.hide { visibility: hidden; }
 
 .status {
   display: inline-flex;
@@ -152,7 +194,7 @@ h2 { font-size: 15px; font-weight: 600; }
   font-size: 14.5px;
   background: color-mix(in srgb, var(--status, var(--series-1)) 14%, transparent);
 }
-.status .icon { color: var(--status, var(--series-1)); font-size: 12px; }
+.status .icon { color: var(--status, var(--series-1)); font-size: 14px; }
 .status .soft { font-weight: 400; color: var(--text-secondary); }
 .status.good { --status: var(--good); }
 .status.serious { --status: var(--serious); }
@@ -268,22 +310,40 @@ tfoot td { font-weight: 600; border-top: 1px solid var(--axis); }
 .stats dd { margin: 2px 0 0; font-size: 17px; font-weight: 600; }
 .stats dd small { font-size: 12.5px; font-weight: 400; color: var(--text-secondary); }
 
-/* ---------- Meilensteine ---------- */
-.milestones {
-  list-style: none;
-  margin: 14px 0 0;
-  padding: 0;
+/* ---------- Stationen ---------- */
+.stations { list-style: none; margin: 12px 0 0; padding: 0; }
+.stations li {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 8px;
+  grid-template-columns: 22px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--grid);
 }
-.milestones li { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
-.milestones strong { display: block; font-size: 14px; font-weight: 600; }
-.milestones small { font-size: 12px; color: var(--text-secondary); }
-.milestones .done { background: color-mix(in srgb, var(--series-1) 9%, var(--surface-1)); }
-.milestones .done small::before { content: "✓ "; color: var(--good-text); font-weight: 700; }
-.milestones .next { border-color: var(--series-1); border-width: 2px; padding: 7px 9px; }
-.milestones .todo strong { color: var(--text-muted); font-weight: 500; }
+.stations li:last-child { border-bottom: none; }
+.stations .dot {
+  width: 12px;
+  height: 12px;
+  margin: 4px 0 0 5px;
+  border-radius: 50%;
+  border: 2px solid var(--route-station);
+  background: var(--surface-1);
+}
+.stations .done .dot { background: var(--series-1); border-color: var(--series-1); }
+.stations .next .dot { border-color: var(--series-1); }
+.stations .current .dot { width: auto; height: auto; margin: 0; border: none; background: none; font-size: 17px; line-height: 1.2; transform: scaleX(-1); }
+.st-main { min-width: 0; display: grid; gap: 2px; }
+.st-main strong { font-size: 14px; font-weight: 600; }
+.todo .st-main strong { font-weight: 500; color: var(--text-secondary); }
+.st-main small, .st-side small { font-size: 12px; color: var(--text-secondary); }
+.st-main .mini-meter { margin: 4px 0 2px; max-width: 260px; }
+.st-side { display: grid; justify-items: end; gap: 2px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stations .current { background: color-mix(in srgb, var(--series-1) 8%, var(--surface-1)); border-radius: 10px; padding: 10px 8px 10px 0; border-bottom: none; margin: 2px 0; }
+.link-btn { margin-top: 10px; padding: 0; border: none; background: none; color: var(--series-1); font: inherit; font-size: 13.5px; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.empty { margin: 14px 0 4px; color: var(--text-secondary); font-size: 14px; }
+.avg-line { stroke: var(--plan); stroke-width: 1.5; }
 
 /* ---------- Hinweise & Fuß ---------- */
 #notices { display: grid; gap: 8px; }

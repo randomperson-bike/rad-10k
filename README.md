@@ -1,32 +1,34 @@
-# 10.000 km – Rad-Dashboard
+# Einmal um die Welt – Rad-Dashboard
 
-Zählt alle Radkilometer des Jahres, egal ob mit Zwift drinnen oder mit der Garmin draußen, und zeigt sie gegen das Ziel von 10.000 km.
+Zählt alle Radkilometer ab dem Start, egal ob drinnen auf der Rolle oder mit der Garmin draußen, und fährt sie auf einer Route einmal um die Erde: von München ostwärts über die Seidenstraße, Südostasien, Japan, Alaska, die USA und den Atlantik zurück nach München. Das sind 57 Etappen mit zusammen 40.059 km. Überfahrten wie Pazifik und Atlantik zählen mit. Ein Zeitlimit gibt es nicht.
 
 ```
-Zwift ───────────── Auto-Sync ─────────┐
+Rolle/Zwift ─────── Auto-Sync ─────────┐
                                        ├──► Strava ──► GitHub Actions (stündlich) ──► GitHub Pages
 Garmin ──► Garmin Connect ── Auto-Sync ┘               scripts/fetch_strava.py          site/
 ```
 
 **Das Dashboard zeigt:**
 
-- Kilometerzähler mit Fortschrittsbalken und Planmarke für heute
-- Vorsprung oder Rückstand zum Plan, auch in Tagen
-- den nötigen Tagesschnitt für den Rest des Jahres
-- die aktuelle Woche, die Hochrechnung auf den 31.12. und die Wochen-Serie
-- kumulierte Kilometer im Vergleich zu Plan und Vorjahr
+- einen drehbaren 3D-Globus mit Route, gefahrenem Stück und 🚴 an der aktuellen Position
+- den Kilometerzähler, die nächste Station und die Strecke bis dorthin
+- eine Etappen-Leiste nach Abschnitten (Europa, Asien, Pazifik, …)
+- die aktuelle Woche und den aktuellen Monat im Vergleich zum eigenen Schnitt
+- die hochgerechnete Ankunft in München (Tempo der letzten 90 Tage) und die Wochen-Serie
+- die Stationsliste mit Ankunftsdaten
 - Monatsbalken, getrennt nach indoor und draußen
-- Meilensteine und die letzten Fahrten
+- die letzten Fahrten
 
 ## Dateien
 
 | Datei | Zweck |
 |---|---|
-| `config.json` | Ziel, Jahr, welche Sportarten zählen |
+| `config.json` | Startdatum und welche Sportarten zählen |
+| `site/route.js` | die Route: Stationen mit Koordinaten, Abschnitten und Überfahrten |
 | `scripts/strava_auth.py` | einmalige Strava-Anmeldung, schreibt `.env` |
 | `scripts/fetch_strava.py` | holt die Fahrten, filtert Duplikate, schreibt `site/data.json` |
 | `scripts/demo_data.py` | Beispieldaten zum Ausprobieren ohne Strava |
-| `site/` | das Dashboard (HTML, CSS, JS, keine Abhängigkeiten) |
+| `site/` | das Dashboard. Globus über globe.gl, Ländergrenzen über world-atlas, beide vom CDN jsDelivr |
 | `.github/workflows/update.yml` | stündlicher Abruf und Veröffentlichung |
 
 ## Einrichtung
@@ -87,12 +89,12 @@ Am Handy die Seite öffnen und **Teilen → Zum Home-Bildschirm** wählen. Dann 
 
 | Schlüssel | Bedeutung |
 |---|---|
-| `goal_km` | Jahresziel, Standard 10000 |
-| `year` | `null` = laufendes Kalenderjahr (wechselt am 1.1. automatisch), oder fest z. B. `2027` |
+| `start_date` | Ab diesem Tag zählen die Fahrten, Format `JJJJ-MM-TT`, z. B. `2027-01-01` |
 | `sport_types` | Strava-Sportarten, die zählen. `EBikeRide` ergänzen, wenn E-Bike-Kilometer mitzählen sollen |
-| `timezone` | Zeitzone für den Jahreswechsel |
 
 Nach einer Änderung committen und pushen. Der Push löst sofort einen neuen Lauf aus.
+
+**Route ändern:** In `site/route.js` Stationen hinzufügen, entfernen oder verschieben. Die Etappenlängen und die Gesamtstrecke rechnet das Dashboard selbst aus den Koordinaten aus. Danach in `site/index.html` die Zahl hinter `route.js?v=` und `app.js?v=` um eins erhöhen, damit Browser die neue Version laden.
 
 ## Doppelte Fahrten
 
@@ -121,3 +123,9 @@ GitHub pausiert Zeitpläne in Repositories, in denen sich 60 Tage nichts tut. De
 python scripts\demo_data.py
 python -m http.server 8000 -d site
 ```
+
+Die Demodaten simulieren eine Weltumrundung, die vor 560 Tagen begonnen hat. Mit `python scripts\demo_data.py 900` startet sie vor 900 Tagen.
+
+## Freunde mitfahren lassen?
+
+Technisch ginge es: Jeder Freund legt eine eigene Strava-API-App an, weil eine neue App nur einen Sportler verbinden darf. Stravas API-Vereinbarung (Abschnitt 2.3, seit November 2024) verbietet aber, die Daten eines Nutzers anderen Nutzern zu zeigen, und zwar ausdrücklich auch mit Einwilligung. Deshalb zählt das Dashboard derzeit nur die eigenen Fahrten.

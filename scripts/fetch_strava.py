@@ -17,7 +17,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,22 +43,10 @@ ERROR_HINTS = {
 
 def load_config() -> dict:
     cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    cfg.setdefault("goal_km", 10000)
-    cfg.setdefault("year", None)
+    cfg.setdefault("start_date", "2027-01-01")
     cfg.setdefault("sport_types", ["Ride", "VirtualRide", "GravelRide", "MountainBikeRide"])
-    cfg.setdefault("timezone", "Europe/Berlin")
+    date.fromisoformat(cfg["start_date"])  # bricht mit klarer Meldung ab, falls das Format nicht stimmt
     return cfg
-
-
-def target_year(cfg: dict) -> int:
-    """Zieljahr aus config.json; ohne Angabe das laufende Kalenderjahr."""
-    if cfg.get("year"):
-        return int(cfg["year"])
-    try:
-        from zoneinfo import ZoneInfo
-        return datetime.now(ZoneInfo(cfg["timezone"])).year
-    except Exception:  # z. B. Windows ohne tzdata-Paket: Systemzeit genügt
-        return datetime.now().year
 
 
 def read_env_file() -> dict[str, str]:
@@ -106,8 +94,9 @@ def request_json(url: str, data: dict | None = None, token: str | None = None):
             return json.load(resp)
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", "replace")[:300]
-        sys.exit(f"Strava antwortet mit {err.code} ({url.split('?')[0]}): {detail}"
-                 + ERROR_HINTS.get(err.code, ""))
+        # 400 heißt nur beim Token-Abruf "Zugang ungültig", sonst ist die Anfrage selbst fehlerhaft
+        hint = "" if err.code == 400 and url != TOKEN_URL else ERROR_HINTS.get(err.code, "")
+        sys.exit(f"Strava antwortet mit {err.code} ({url.split('?')[0]}): {detail}{hint}")
     except urllib.error.URLError as err:
         sys.exit(f"Strava ist nicht erreichbar: {err.reason}")
 
@@ -204,22 +193,18 @@ def public(ride: dict) -> dict:
     return {k: v for k, v in ride.items() if not k.startswith("_")}
 
 
-def build_payload(activities: list[dict], cfg: dict, year: int, source: str) -> dict:
+def build_payload(activities: list[dict], cfg: dict, source: str) -> dict:
+    """Alle Fahrten ab dem Startdatum der Weltumrundung (lokales Datum)."""
     sport_types = set(cfg["sport_types"])
+    start = cfg["start_date"]
     rides = [r for r in (to_ride(a, sport_types) for a in activities) if r]
     rides, dropped = drop_duplicates(rides)
-
-    def of_year(items: list[dict], y: int) -> list[dict]:
-        return [r for r in items if r["date"].startswith(f"{y}-")]
-
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source": source,
-        "goal_km": cfg["goal_km"],
-        "year": year,
-        "rides": [public(r) for r in of_year(rides, year)],
-        "prev_year": [public(r) for r in of_year(rides, year - 1)],
-        "duplicates_ignored": len(of_year(dropped, year)),
+        "start_date": start,
+        "rides": [public(r) for r in rides if r["date"] >= start],
+        "duplicates_ignored": sum(1 for r in dropped if r["date"] >= start),
     }
 
 
@@ -228,19 +213,20 @@ def write_payload(payload: dict) -> None:
     OUT_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     total = sum(r["km"] for r in payload["rides"])
     total_de = f"{total:,.0f}".replace(",", ".")
-    print(f"{payload['year']}: {len(payload['rides'])} Fahrten, {total_de} km "
+    print(f"Seit {payload['start_date']}: {len(payload['rides'])} Fahrten, {total_de} km "
           f"({payload['duplicates_ignored']} doppelte Aufzeichnungen ignoriert) -> {OUT_FILE.name}")
 
 
 def main() -> None:
     cfg = load_config()
-    year = target_year(cfg)
     creds, from_env_file = credentials()
     token = get_access_token(creds, from_env_file)
-    # Ab 31.12. des Vorvorjahres laden, damit das Vorjahr komplett ist (Zeitzonen-Puffer).
-    after = datetime(year - 1, 1, 1, tzinfo=timezone.utc) - timedelta(days=1)
-    activities = fetch_activities(token, after)
-    write_payload(build_payload(activities, cfg, year, source="strava"))
+    # Einen Tag Puffer vor dem Start, damit Zeitzonen keine Fahrt abschneiden.
+    start = date.fromisoformat(cfg["start_date"])
+    after = datetime(start.year, start.month, start.day, tzinfo=timezone.utc) - timedelta(days=1)
+    # Strava lehnt einen Zeitpunkt in der Zukunft ab; vor dem Start gibt es ohnehin nichts zu zählen.
+    activities = fetch_activities(token, after) if after < datetime.now(timezone.utc) else []
+    write_payload(build_payload(activities, cfg, source="strava"))
 
 
 if __name__ == "__main__":

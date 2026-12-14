@@ -1,7 +1,8 @@
 "use strict";
 
 /* =====================================================================
-   10.000-km-Dashboard – liest data.json und rendert alles im Browser.
+   Einmal um die Welt – liest data.json (Fahrten) und route.js (Route)
+   und rendert alles im Browser.
    ===================================================================== */
 
 const DAY_MS = 86400000;
@@ -10,8 +11,10 @@ const MONTHS_LONG = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli
   "August", "September", "Oktober", "November", "Dezember"];
 const WEEKDAYS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const SVG_NS = "http://www.w3.org/2000/svg";
+const WORLD_URL = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
 const STALE_AFTER_H = 3;          // Job läuft stündlich
 const RELOAD_EVERY_MS = 30 * 60e3;
+const PACE_WINDOW_DAYS = 90;      // Tempo für die Ankunfts-Hochrechnung
 
 const nf0 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -19,8 +22,9 @@ const fmt0 = (v) => nf0.format(Math.round(v));
 const fmt1 = (v) => nf1.format(v);
 const signed = (v) => (Math.round(v) >= 0 ? "+" : "−") + fmt0(Math.abs(v));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const sum = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
+const sum = (arr, f) => arr.reduce((acc, x) => acc + f(x), 0);
 const $ = (sel) => document.querySelector(sel);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /* ---------- Tage als ganze Zahlen (UTC-basiert, Sommerzeit spielt keine Rolle) ---------- */
 const dayNumber = (y, m, d) => Math.round(Date.UTC(y, m, d) / DAY_MS);
@@ -30,11 +34,10 @@ const isoToDay = (iso) => {
 };
 const dayDate = (n) => new Date(n * DAY_MS);
 const weekStartOf = (n) => n - ((dayDate(n).getUTCDay() + 6) % 7);   // Montag
-function fmtDay(n, { short = false, weekday = false } = {}) {
+function fmtDay(n, { short = false, weekday = false, year = false } = {}) {
   const d = dayDate(n);
-  const text = short
-    ? `${d.getUTCDate()}. ${MONTHS[d.getUTCMonth()]}`
-    : `${d.getUTCDate()}. ${MONTHS_LONG[d.getUTCMonth()]}`;
+  let text = `${d.getUTCDate()}. ${(short ? MONTHS : MONTHS_LONG)[d.getUTCMonth()]}`;
+  if (year) text += ` ${d.getUTCFullYear()}`;
   return weekday ? `${WEEKDAYS[d.getUTCDay()]}, ${text}` : text;
 }
 const fmtDuration = (min) => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, "0")} h`;
@@ -70,103 +73,154 @@ function niceScale(maxValue, ticks = 5) {
 }
 
 /* =====================================================================
+   Route: Großkreis-Etappen, Position auf der Route
+   ===================================================================== */
+const R_EARTH = 6371;
+const rad = (d) => (d * Math.PI) / 180;
+const deg = (r) => (r * 180) / Math.PI;
+
+function haversineKm(a, b) {
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.sqrt(x));
+}
+function toVec(p) {
+  const la = rad(p.lat);
+  const lo = rad(p.lng);
+  return [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)];
+}
+/* Punkt bei Anteil f (0..1) auf dem Großkreis von a nach b */
+function slerp(a, b, f) {
+  const d = haversineKm(a, b) / R_EARTH;
+  if (d < 1e-9) return { lat: a.lat, lng: a.lng };
+  const va = toVec(a);
+  const vb = toVec(b);
+  const A = Math.sin((1 - f) * d) / Math.sin(d);
+  const B = Math.sin(f * d) / Math.sin(d);
+  const v = [0, 1, 2].map((i) => A * va[i] + B * vb[i]);
+  return { lat: deg(Math.atan2(v[2], Math.hypot(v[0], v[1]))), lng: deg(Math.atan2(v[1], v[0])) };
+}
+
+function buildRoute(points) {
+  const stations = points.map((p) => ({ ...p, at: 0 }));
+  const legs = [];
+  let cum = 0;
+  for (let i = 1; i < stations.length; i++) {
+    const from = stations[i - 1];
+    const to = stations[i];
+    const km = haversineKm(from, to);
+    legs.push({ from, to, km, start: cum, end: cum + km, sea: to.sea || null, region: to.region });
+    cum += km;
+    to.at = cum;
+  }
+  const regions = [];
+  for (const leg of legs) {
+    const last = regions[regions.length - 1];
+    if (last && last.name === leg.region) last.end = leg.end;
+    else regions.push({ name: leg.region, start: leg.start, end: leg.end });
+  }
+  return { stations, legs, regions, total: cum };
+}
+
+function locate(route, km) {
+  const k = clamp(km, 0, route.total);
+  let i = route.legs.findIndex((l) => k < l.end);
+  if (i < 0) i = route.legs.length - 1;
+  const leg = route.legs[i];
+  const f = clamp((k - leg.start) / leg.km, 0, 1);
+  return { leg, index: i, f, pos: slerp(leg.from, leg.to, f), toNext: leg.end - k };
+}
+
+/* Punkte entlang der Route zwischen zwei Kilometerständen, für die Linien auf dem Globus */
+function routePoints(route, fromKm, toKm, stepKm = 40) {
+  const pts = [];
+  for (const leg of route.legs) {
+    if (leg.end <= fromKm || leg.start >= toKm) continue;
+    const a = Math.max(fromKm, leg.start);
+    const b = Math.min(toKm, leg.end);
+    const n = Math.max(1, Math.ceil((b - a) / stepKm));
+    for (let j = 0; j <= n; j++) {
+      const p = slerp(leg.from, leg.to, (a + ((b - a) * j) / n - leg.start) / leg.km);
+      pts.push([p.lat, p.lng]);
+    }
+  }
+  return pts;
+}
+
+/* =====================================================================
    Kennzahlen berechnen
    ===================================================================== */
-function buildModel(data, now) {
-  const year = data.year;
-  const goal = data.goal_km;
-  const start = dayNumber(year, 0, 1);
-  const end = dayNumber(year + 1, 0, 1);
-  const days = end - start;
+function buildModel(data, route, now) {
+  const start = isoToDay(data.start_date);
   const today = dayNumber(now.getFullYear(), now.getMonth(), now.getDate());
   const dayFraction = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
-  const elapsed = clamp((today - start + dayFraction) / days, 0, 1);
-  const phase = today < start ? "upcoming" : today >= end ? "finished" : "running";
-  const lastIdx = phase === "running" ? today - start : phase === "finished" ? days - 1 : -1;
+  const elapsedDays = Math.max(0, today - start + dayFraction);
 
-  const withDay = (r) => ({ ...r, day: isoToDay(r.date) });
-  const rides = data.rides.map(withDay)
-    .filter((r) => r.day >= start && r.day < end)
+  const rides = data.rides.map((r) => ({ ...r, day: isoToDay(r.date) }))
+    .filter((r) => r.day >= start)
     .sort((a, b) => a.day - b.day);
-  const prevRides = (data.prev_year || []).map(withDay);
-
-  // Kumuliert, je Tagesende
-  const cum = new Array(days).fill(0);
-  for (const r of rides) cum[r.day - start] += r.km;
-  for (let i = 1; i < days; i++) cum[i] += cum[i - 1];
-  const total = days ? cum[days - 1] : 0;
+  let run = 0;
+  for (const r of rides) { run += r.km; r.cum = run; }
+  const total = run;
   const indoor = sum(rides.filter((r) => r.indoor), (r) => r.km);
+  const phase = today < start ? "upcoming" : total >= route.total ? "arrived" : "running";
+  const where = locate(route, total);
+  const dayReaching = (km) => {
+    const r = rides.find((x) => x.cum >= km - 1e-6);
+    return r ? r.day : null;
+  };
 
-  const prevStart = dayNumber(year - 1, 0, 1);
-  const prevDays = start - prevStart;
-  const prevCum = new Array(prevDays).fill(0);
-  for (const r of prevRides) {
-    const i = r.day - prevStart;
-    if (i >= 0 && i < prevDays) prevCum[i] += r.km;
-  }
-  for (let i = 1; i < prevDays; i++) prevCum[i] += prevCum[i - 1];
-  const hasPrev = prevRides.length > 0;
-  const prevTotal = hasPrev ? prevCum[prevDays - 1] : 0;
+  const stations = route.stations.map((st, i) => {
+    const reached = i === 0 ? phase !== "upcoming" : total >= st.at - 1e-6;
+    return { ...st, index: i, reached, day: reached ? (i === 0 ? start : dayReaching(st.at)) : null };
+  });
+  const nextIdx = stations.findIndex((st) => !st.reached);   // -1 = angekommen
 
-  const perDayPlan = goal / days;
-  const planNow = goal * elapsed;
-  const delta = total - planNow;
-  const remaining = Math.max(goal - total, 0);
-  const daysLeft = phase === "upcoming" ? days : Math.max(end - today, 0);   // inkl. heute
-  const neededPerDay = daysLeft > 0 ? remaining / daysLeft : 0;
-  const elapsedDays = elapsed * days;
-  const avgPerDay = elapsedDays > 0 ? total / elapsedDays : 0;
-  const projection = phase === "finished" ? total : elapsed >= 0.03 ? total / elapsed : null;
+  // Tempo und Ankunft
+  const paceDays = Math.min(PACE_WINDOW_DAYS, elapsedDays);
+  const paceKm = sum(rides.filter((r) => r.day > today - PACE_WINDOW_DAYS), (r) => r.km);
+  const pace = elapsedDays >= 14 && paceKm > 0 ? paceKm / paceDays : null;
+  const remaining = Math.max(route.total - total, 0);
+  const arrivalDay = phase === "arrived" ? dayReaching(route.total)
+    : pace ? today + Math.ceil(remaining / pace) : null;
+  const avgPerDay = elapsedDays >= 1 ? total / elapsedDays : 0;
 
-  // Wochen (Mo–So), auch über den Jahreswechsel
-  const weekTarget = perDayPlan * 7;
+  // Wochen (Mo–So) und Monat
   const weekKm = new Map();
-  for (const r of [...prevRides, ...rides]) {
+  for (const r of rides) {
     const w = weekStartOf(r.day);
     weekKm.set(w, (weekKm.get(w) || 0) + r.km);
   }
   const thisWeek = weekStartOf(today);
   const thisWeekKm = weekKm.get(thisWeek) || 0;
   let streak = 0;
-  for (let w = thisWeek - 7; (weekKm.get(w) || 0) >= weekTarget; w -= 7) streak++;
-  if (thisWeekKm >= weekTarget) streak++;
+  for (let w = thisWeekKm > 0 ? thisWeek : thisWeek - 7; (weekKm.get(w) || 0) > 0; w -= 7) streak++;
 
-  // Monate
-  let running = 0;
-  const months = MONTHS_LONG.map((name, m) => {
-    const ms = dayNumber(year, m, 1);
-    const me = dayNumber(year, m + 1, 1);
-    const inMonth = rides.filter((r) => r.day >= ms && r.day < me);
+  const monthIndex = (day) => { const d = dayDate(day); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+  const curMonth = monthIndex(today);
+  const startMonth = monthIndex(start);
+  const monthKm = sum(rides.filter((r) => monthIndex(r.day) === curMonth), (r) => r.km);
+  const first = phase === "upcoming" ? startMonth : Math.max(startMonth, curMonth - 11);
+  const last = Math.max(first + 5, phase === "upcoming" ? first : curMonth);
+  const months = [];
+  for (let idx = first; idx <= last; idx++) {
+    const inMonth = rides.filter((r) => monthIndex(r.day) === idx);
     const out = sum(inMonth.filter((r) => !r.indoor), (r) => r.km);
     const inn = sum(inMonth.filter((r) => r.indoor), (r) => r.km);
-    running += out + inn;
-    return {
-      name, short: MONTHS[m], out, inn, total: out + inn, cum: running,
-      plan: goal * (me - ms) / days, planCum: goal * (me - start) / days,
-      started: today >= ms, current: today >= ms && today < me,
-    };
-  });
-
-  // Meilensteine
-  const step = niceScale(goal, 10).step;
-  const milestones = [];
-  for (let k = step; k <= goal + 1e-9; k += step) {
-    const i = cum.findIndex((v) => v >= k - 1e-9);
-    milestones.push({ km: k, day: i >= 0 && i <= Math.max(lastIdx, -1) ? start + i : null });
+    months.push({
+      y: Math.floor(idx / 12), m: idx % 12, out, inn, total: out + inn,
+      current: idx === curMonth, future: idx > curMonth,
+    });
   }
-  if (milestones.length && milestones[milestones.length - 1].km < goal) {
-    const i = cum.findIndex((v) => v >= goal - 1e-9);
-    milestones.push({ km: goal, day: i >= 0 ? start + i : null });
-  }
-
-  const longest = rides.reduce((best, r) => (!best || r.km > best.km ? r : best), null);
 
   return {
-    year, goal, start, end, days, today, elapsed, phase, lastIdx,
-    rides, cum, total, indoor, outdoor: total - indoor,
-    prevCum, prevDays, prevTotal, hasPrev,
-    perDayPlan, planNow, delta, remaining, daysLeft, neededPerDay, avgPerDay, projection,
-    weekTarget, thisWeekKm, streak, months, milestones, longest,
+    start, today, elapsedDays, phase, rides, total, indoor, outdoor: total - indoor,
+    where, stations, nextIdx, pace, paceDays, remaining, arrivalDay, avgPerDay,
+    avgPerWeek: elapsedDays >= 7 ? avgPerDay * 7 : null,
+    avgPerMonth: elapsedDays >= 28 ? avgPerDay * 30.44 : null,
+    thisWeekKm, monthKm, curMonthIdx: curMonth % 12, streak, months,
+    longest: rides.reduce((best, r) => (!best || r.km > best.km ? r : best), null),
     hours: sum(rides, (r) => r.min) / 60,
     elevation: sum(rides, (r) => r.hm),
     recent: rides.slice(-6).reverse(),
@@ -174,11 +228,10 @@ function buildModel(data, now) {
 }
 
 /* =====================================================================
-   Kopf, Hinweise, Hero, Kacheln
+   Kopf, Hinweise, Hero, Etappen-Leiste
    ===================================================================== */
-function renderHeader(M, data) {
-  $("#title").textContent = `${fmt0(M.goal)} km in ${M.year}`;
-  document.title = `${fmt0(M.total)} / ${fmt0(M.goal)} km`;
+function renderHeader(M, route, data) {
+  document.title = `${fmt0(M.total)} / ${fmt0(route.total)} km · Um die Welt`;
   const at = new Date(data.generated_at);
   const time = at.toLocaleString("de-DE", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
   $("#updated").textContent = `Stand ${time} Uhr`;
@@ -187,60 +240,193 @@ function renderHeader(M, data) {
 function renderNotices(data) {
   const box = $("#notices");
   box.replaceChildren();
+  const notice = (cls, icon, strong, text) => h("p", { class: `notice ${cls}` },
+    h("span", { class: "icon", "aria-hidden": "true" }, icon), h("span", {}, h("strong", {}, strong), text));
   if (data.source === "demo") {
-    box.append(h("p", { class: "notice" }, h("span", { class: "icon", "aria-hidden": "true" }, "i"),
-      h("span", {}, h("strong", {}, "Demodaten. "),
-        "Echte Werte erscheinen, sobald Strava eingerichtet ist (siehe README).")));
+    box.append(notice("", "i", "Demodaten. ", "Echte Werte erscheinen, sobald Strava eingerichtet ist (siehe README)."));
     return;
   }
   const ageH = (Date.now() - new Date(data.generated_at)) / 3600e3;
   if (ageH > STALE_AFTER_H) {
-    box.append(h("p", { class: "notice warn" }, h("span", { class: "icon", "aria-hidden": "true" }, "!"),
-      h("span", {}, h("strong", {}, `Daten sind ${fmt0(ageH)} Stunden alt. `),
-        "Prüfe auf GitHub unter Actions, ob der Lauf „Dashboard aktualisieren“ fehlschlägt.")));
+    box.append(notice("warn", "!", `Daten sind ${fmt0(ageH)} Stunden alt. `,
+      "Prüfe auf GitHub unter Actions, ob der Lauf „Dashboard aktualisieren“ fehlschlägt."));
   }
 }
 
-function renderHero(M) {
-  $("#hero-label").textContent = `Gefahren ${M.year}`;
+function renderHero(M, route) {
+  $("#hero-label").textContent = M.phase === "upcoming"
+    ? `Start am ${fmtDay(M.start, { year: true })} in München`
+    : `Gefahren seit ${fmtDay(M.start, { year: true })}`;
   $("#total").textContent = fmt0(M.total);
-  const pct = M.goal ? (M.total / M.goal) * 100 : 0;
-  $("#hero-sub").textContent = `von ${fmt0(M.goal)} km · ${fmt1(pct)} %`;
-
-  requestAnimationFrame(() => { $("#meter-fill").style.width = `${clamp(pct, 0, 100)}%`; });
-  const planPct = M.elapsed * 100;
-  const marker = $("#meter-plan");
-  const markerLabel = $("#meter-plan-label");
-  marker.hidden = M.phase !== "running";
-  marker.style.left = `${planPct}%`;
-  markerLabel.textContent = `Plan heute ${fmt0(M.planNow)} km`;
-  markerLabel.style.transform = planPct < 18 ? "translateX(-8px)" : planPct > 82 ? "translateX(calc(-100% + 8px))" : "translateX(-50%)";
-  $("#meter").setAttribute("aria-label",
-    `${fmt1(pct)} % des Jahresziels erreicht, Plan für heute ${fmt1(planPct)} %`);
+  const pct = Math.min((M.total / route.total) * 100, 100);
+  $("#hero-sub").textContent = `von ${fmt0(route.total)} km · ${fmt1(pct)} % der Weltumrundung`;
 
   const status = $("#status");
-  const parts = (cls, icon, strong, soft) => {
+  const where = $("#where");
+  const setStatus = (cls, icon, text) => {
     status.className = `status ${cls}`;
-    status.replaceChildren(
-      h("span", { class: "icon", "aria-hidden": "true" }, icon),
-      h("span", {}, strong),
-      soft ? h("span", { class: "soft" }, soft) : null,
-    );
+    status.replaceChildren(h("span", { class: "icon", "aria-hidden": "true" }, icon), h("span", {}, text));
   };
-  if (M.total >= M.goal) {
-    parts("good", "✓", "Ziel erreicht!", M.phase === "running" ? `${fmt0(M.total - M.goal)} km obendrauf` : null);
-  } else if (M.phase === "upcoming") {
-    parts("", "●", `Start am 1. Januar ${M.year}`, `noch ${fmt0(M.start - M.today)} Tage`);
-  } else if (M.phase === "finished") {
-    parts("serious", "▼", `Ziel um ${fmt0(M.goal - M.total)} km verfehlt`, null);
+  const leg = M.where.leg;
+  if (M.phase === "upcoming") {
+    const days = M.start - M.today;
+    setStatus("", "●", days === 1 ? "Morgen geht es los" : `Noch ${days} Tage bis zum Start`);
+    where.textContent = `Erste Etappe: München → ${route.stations[1].name}, ${fmt0(route.legs[0].km)} km`;
+  } else if (M.phase === "arrived") {
+    setStatus("good", "✓", "Zurück in München!");
+    where.textContent = `Weltumrundung geschafft am ${fmtDay(M.arrivalDay, { year: true })}`
+      + (M.total > route.total ? ` · ${fmt0(M.total - route.total)} km Zugabe` : "");
   } else {
-    const daysEq = Math.round(Math.abs(M.delta) / M.perDayPlan);
-    const dayText = daysEq === 1 ? "1 Tag" : `${daysEq} Tage`;
-    if (M.delta >= 0) parts("good", "▲", `${fmt0(M.delta)} km vor Plan`, `≈ ${dayText} Vorsprung`);
-    else parts("serious", "▼", `${fmt0(-M.delta)} km hinter Plan`, `≈ ${dayText} Rückstand`);
+    setStatus("", leg.sea ? "🌊" : "🚴", leg.sea ? leg.sea : `Unterwegs nach ${leg.to.name}`);
+    where.textContent = `Noch ${fmt0(M.where.toNext)} km bis ${leg.to.name} · zuletzt in ${leg.from.name}`;
   }
 }
 
+function renderRouteBar(M, route) {
+  const box = $("#route-bar");
+  const share = clamp(M.total / route.total, 0, 1);
+  const track = h("div", { class: "route-track", role: "img",
+    "aria-label": `${fmt1(share * 100)} % der Route geschafft` },
+  route.regions.map((rg) => {
+    const fill = clamp((M.total - rg.start) / (rg.end - rg.start), 0, 1);
+    return h("div", { class: "route-seg", style: `flex:${rg.end - rg.start} 1 0` },
+      h("div", { class: "route-fill", style: `width:${fill * 100}%` }));
+  }));
+  const marker = h("span", { class: "route-bike", style: `left:clamp(11px, ${share * 100}%, calc(100% - 11px))`, "aria-hidden": "true" }, "🚴");
+  const labels = h("div", { class: "route-labels", "aria-hidden": "true" },
+    route.regions.map((rg) => h("span", { style: `flex:${rg.end - rg.start} 1 0` }, rg.name)));
+  box.replaceChildren(h("div", { class: "route-wrap" }, track, marker), labels);
+  // Abschnittsnamen, die nicht in ihr Segment passen, werden ausgeblendet statt abgeschnitten
+  requestAnimationFrame(() => labels.querySelectorAll("span").forEach((sp) => {
+    sp.classList.toggle("hide", sp.scrollWidth > sp.clientWidth + 1);
+  }));
+}
+
+/* =====================================================================
+   3D-Globus (globe.gl)
+   ===================================================================== */
+const G = { globe: null, land: null, failed: false, centered: false };
+
+function initGlobe() {
+  if (G.globe || G.failed) return G.globe;
+  const host = $("#globe");
+  try {
+    if (typeof Globe !== "function") throw new Error("globe.gl wurde nicht geladen");
+    let g = new Globe(host, { animateIn: false });
+    if (typeof g === "function" && !host.querySelector("canvas")) g = g(host);   // ältere globe.gl-Versionen
+    g.backgroundColor("rgba(0,0,0,0)")
+      .showAtmosphere(true)
+      .atmosphereAltitude(0.16)
+      .width(host.clientWidth)
+      .height(host.clientHeight);
+    const controls = g.controls();
+    controls.enableZoom = false;      // Mausrad scrollt die Seite, nicht den Globus
+    controls.enablePan = false;
+    controls.autoRotate = false;
+    controls.rotateSpeed = 0.5;
+    g.renderer().domElement.style.touchAction = "pan-y";   // senkrecht wischen scrollt die Seite
+    G.globe = g;
+    new ResizeObserver(() => g.width(host.clientWidth).height(host.clientHeight)).observe(host);
+    loadLand();
+  } catch (err) {
+    console.error(err);
+    G.failed = true;
+    host.replaceChildren(h("p", { class: "globe-fallback" },
+      "Der 3D-Globus konnte nicht geladen werden. Alle Zahlen stehen auf dieser Seite."));
+    $("#recenter").hidden = true;
+  }
+  return G.globe;
+}
+
+/* Entfernt entartete Flächen (z. B. ein Ring aus vier gleichen Punkten bei Nordkorea),
+   an denen die Hexagon-Berechnung von globe.gl sonst mit einem Fehler abbricht. */
+function cleanGeometry(feature) {
+  const solid = (ring) => new Set(ring.map((p) => p.join(","))).size >= 3;
+  const g = feature.geometry;
+  if (!g) return null;
+  let polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+  polys = polys.filter((rings) => rings.length && solid(rings[0])).map((rings) => rings.filter(solid));
+  if (!polys.length) return null;
+  return { ...feature, geometry: { type: "MultiPolygon", coordinates: polys } };
+}
+
+async function loadLand() {
+  try {
+    const topo = await (await fetch(WORLD_URL)).json();
+    G.land = topojson.feature(topo, topo.objects.countries).features.map(cleanGeometry).filter(Boolean);
+    applyGlobeTheme();
+  } catch (err) {
+    console.warn("Landkarte konnte nicht geladen werden", err);
+  }
+}
+
+function applyGlobeTheme() {
+  const g = G.globe;
+  if (!g) return;
+  const mat = g.globeMaterial();
+  mat.color.set(css("--globe-sea"));
+  if (mat.emissive) mat.emissive.set(css("--globe-sea"));
+  if ("emissiveIntensity" in mat) mat.emissiveIntensity = 0.35;
+  if ("shininess" in mat) mat.shininess = 0;
+  g.atmosphereColor(css("--globe-atmo"));
+  if (G.land) {
+    const land = css("--globe-land");
+    g.hexPolygonsData(G.land)
+      .hexPolygonResolution(3)
+      .hexPolygonMargin(0.38)
+      .hexPolygonAltitude(0.004)
+      .hexPolygonColor(() => land);
+    if (typeof g.hexPolygonUseDots === "function") g.hexPolygonUseDots(true);
+  }
+  if (state.model) renderGlobeData(state.model, ROUTE);
+}
+
+function renderGlobeData(M, route) {
+  const g = G.globe;
+  if (!g) return;
+  const done = Math.min(M.total, route.total);
+  const accent = css("--series-1");
+  const paths = [];
+  if (done < route.total) paths.push({ pts: routePoints(route, done, route.total), color: css("--route-rest"), stroke: 0.35 });
+  if (done > 0) paths.push({ pts: routePoints(route, 0, done), color: accent, stroke: 0.9 });
+  g.pathsData(paths)
+    .pathPoints("pts").pathPointLat((p) => p[0]).pathPointLng((p) => p[1]).pathPointAlt(0.01)
+    .pathColor("color").pathStroke("stroke").pathTransitionDuration(0);
+
+  const lastIdx = M.stations.length - 1;
+  const muted = css("--route-station");
+  g.pointsData(M.stations.slice(0, lastIdx).map((st) => ({
+    lat: st.lat, lng: st.lng,
+    color: st.reached ? accent : muted,
+    r: st.index === M.nextIdx ? 0.5 : 0.3,
+  })))
+    .pointLat("lat").pointLng("lng").pointColor("color").pointRadius("r")
+    .pointAltitude(0.011).pointResolution(16).pointsTransitionDuration(0);
+
+  // globe.gl setzt transform auf das äußere Element; der Versatz sitzt deshalb im inneren span
+  const mark = (cls, text) => h("div", { class: "globe-mark" }, h("span", { class: cls }, text));
+  const home = route.stations[0];
+  const markers = [{ lat: home.lat, lng: home.lng, alt: 0.012, el: mark("globe-label home", "München") }];
+  if (M.nextIdx > 0 && M.nextIdx < lastIdx) {
+    const nx = M.stations[M.nextIdx];
+    markers.push({ lat: nx.lat, lng: nx.lng, alt: 0.012, el: mark("globe-label next", nx.name) });
+  }
+  const pos = M.where.pos;
+  markers.push({ lat: pos.lat, lng: pos.lng, alt: 0.02, el: mark("globe-bike", "🚴") });
+  g.htmlElementsData(markers).htmlLat("lat").htmlLng("lng").htmlAltitude("alt").htmlElement("el");
+
+  if (!G.centered) { centerOnBike(0); G.centered = true; }
+}
+
+function centerOnBike(ms = 1200) {
+  if (!G.globe || !state.model) return;
+  const pos = state.model.where.pos;
+  G.globe.pointOfView({ lat: clamp(pos.lat - 10, -60, 60), lng: pos.lng, altitude: 1.9 }, ms);
+}
+
+/* =====================================================================
+   Kacheln und Stationen
+   ===================================================================== */
 function tile(label, value, unit, foot, extra) {
   return h("article", { class: "card tile" },
     h("p", { class: "label" }, label),
@@ -251,32 +437,78 @@ function tile(label, value, unit, foot, extra) {
 
 function renderTiles(M) {
   const tiles = [];
-  if (M.remaining <= 0) {
-    tiles.push(tile("Nötig pro Tag", "0", "km", h("span", { class: "ok-mark" }, "✓ Ziel erreicht")));
-  } else {
-    tiles.push(tile("Nötig pro Tag", fmt1(M.neededPerDay), "km",
-      `${fmt0(M.neededPerDay * 7)} km pro Woche · Plan ${fmt1(M.perDayPlan)} km/Tag`));
+  const weekShare = M.avgPerWeek ? clamp((M.thisWeekKm / M.avgPerWeek) * 100, 0, 100) : 0;
+  tiles.push(tile("Diese Woche", fmt0(M.thisWeekKm), "km",
+    M.avgPerWeek
+      ? (M.thisWeekKm >= M.avgPerWeek ? h("span", { class: "ok-mark" }, `✓ über deinem Schnitt von ${fmt0(M.avgPerWeek)} km`)
+        : `Ø ${fmt0(M.avgPerWeek)} km pro Woche`)
+      : "Woche läuft von Montag bis Sonntag",
+    M.avgPerWeek ? h("div", { class: "mini-meter", role: "img", "aria-label": `${fmt0(weekShare)} % des Wochenschnitts` },
+      h("div", { style: `width:${weekShare}%` })) : null));
+
+  tiles.push(tile(`Im ${MONTHS_LONG[M.curMonthIdx]}`, fmt0(M.monthKm), "km",
+    M.avgPerMonth ? `Ø ${fmt0(M.avgPerMonth)} km pro Monat` : "Schnitt nach dem ersten Monat"));
+
+  let arrival = "–";
+  let arrivalFoot = M.phase === "upcoming" ? "Hochrechnung ab der dritten Woche" : "nach den ersten zwei Wochen verfügbar";
+  if (M.arrivalDay != null) {
+    const d = dayDate(M.arrivalDay);
+    arrival = `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    arrivalFoot = M.phase === "arrived" ? `angekommen am ${fmtDay(M.arrivalDay, { year: true })}`
+      : `bei ${fmt1(M.pace)} km pro Tag (letzte ${fmt0(M.paceDays)} Tage)`;
   }
-
-  const weekPct = clamp((M.thisWeekKm / M.weekTarget) * 100, 0, 100);
-  const weekLeft = M.weekTarget - M.thisWeekKm;
-  tiles.push(tile("Diese Woche", fmt0(M.thisWeekKm), `/ ${fmt0(M.weekTarget)} km`,
-    weekLeft > 0 ? `noch ${fmt0(weekLeft)} km bis Sonntag` : h("span", { class: "ok-mark" }, "✓ Wochenziel erreicht"),
-    h("div", { class: "mini-meter", role: "img", "aria-label": `${fmt0(weekPct)} % des Wochenziels` },
-      h("div", { style: `width:${weekPct}%` }))));
-
-  tiles.push(tile(M.phase === "finished" ? "Ergebnis 31.12." : "Hochrechnung 31.12.",
-    M.projection == null ? "–" : fmt0(M.projection), M.projection == null ? null : "km",
-    M.projection == null ? "nach den ersten Wochen verfügbar" : `bei bisher ${fmt1(M.avgPerDay)} km pro Tag`));
+  tiles.push(tile(M.phase === "arrived" ? "Angekommen" : "Ankunft in München", arrival, null, arrivalFoot));
 
   tiles.push(tile("Wochen-Serie", String(M.streak), M.streak === 1 ? "Woche" : "Wochen",
-    `in Folge mit mindestens ${fmt0(M.weekTarget)} km`));
-
+    "in Folge mit mindestens einer Fahrt"));
   $("#tiles").replaceChildren(...tiles);
 }
 
+const stationsView = { all: false };
+
+function renderStations(M, route) {
+  const lastIdx = M.stations.length - 1;
+  let from = 0;
+  let to = Math.min(lastIdx, 4);
+  if (M.phase === "running") { from = Math.max(0, M.nextIdx - 2); to = Math.min(lastIdx, M.nextIdx + 3); }
+  if (M.phase === "arrived") { from = lastIdx - 3; to = lastIdx; }
+  if (stationsView.all) { from = 0; to = lastIdx; }
+
+  const items = [];
+  for (let i = from; i <= to; i++) {
+    const st = M.stations[i];
+    const leg = i > 0 ? route.legs[i - 1] : null;
+    if (i === M.nextIdx && M.phase === "running") {
+      const done = M.total - leg.start;
+      items.push(h("li", { class: "current" },
+        h("span", { class: "dot", "aria-hidden": "true" }, "🚴"),
+        h("div", { class: "st-main" },
+          h("strong", {}, "Du bist hier"),
+          h("div", { class: "mini-meter" }, h("div", { style: `width:${(done / leg.km) * 100}%` })),
+          h("small", {}, `${fmt0(done)} von ${fmt0(leg.km)} km dieser Etappe`))));
+    }
+    const label = i === 0 ? `${st.name} · Start` : i === lastIdx ? `${st.name} · Ziel` : st.name;
+    const otherYear = (day) => dayDate(day).getUTCFullYear() !== dayDate(M.today).getUTCFullYear();
+    const right = i === 0 && !st.reached ? `Start ${fmtDay(M.start, { short: true, year: otherYear(M.start) })}`
+      : st.reached ? (st.day != null ? fmtDay(st.day, { short: true, year: otherYear(st.day) }) : "")
+        : `noch ${fmt0(st.at - M.total)} km`;
+    items.push(h("li", { class: st.reached ? "done" : i === M.nextIdx ? "next" : "todo" },
+      h("span", { class: "dot", "aria-hidden": "true" }),
+      h("div", { class: "st-main" },
+        h("strong", {}, label),
+        leg && leg.sea ? h("small", { class: "sea" }, `🌊 ${leg.sea}`) : null),
+      h("div", { class: "st-side" },
+        h("span", {}, right),
+        h("small", {}, `km ${fmt0(st.at)}`))));
+  }
+  $("#stations").replaceChildren(...items);
+  const reached = M.stations.filter((st, i) => st.reached && i > 0).length;
+  $("#stations-meta").textContent = `${reached} von ${lastIdx} erreicht`;
+  $("#stations-toggle").textContent = stationsView.all ? "Weniger anzeigen" : "Ganze Route anzeigen";
+}
+
 /* =====================================================================
-   Tooltip
+   Tooltip und Monatsdiagramm
    ===================================================================== */
 const tooltip = {
   show(x, y, title, rows, note) {
@@ -298,7 +530,6 @@ const tooltip = {
   hide() { $("#tooltip").hidden = true; },
 };
 
-/* Gemeinsame Zeiger- und Tastatursteuerung für beide Charts */
 function attachHover(svg, { W, count, indexAt, show, hide, initial }) {
   let idx = null;
   const go = (i) => { idx = clamp(i, 0, count - 1); show(idx); };
@@ -314,119 +545,12 @@ function attachHover(svg, { W, count, indexAt, show, hide, initial }) {
   svg.addEventListener("blur", () => { idx = null; hide(); });
   svg.addEventListener("keydown", (e) => {
     if (idx == null) return;
-    const step = e.shiftKey ? 4 : 1;
-    if (e.key === "ArrowLeft") { go(idx - step); e.preventDefault(); }
-    if (e.key === "ArrowRight") { go(idx + step); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { go(idx - 1); e.preventDefault(); }
+    if (e.key === "ArrowRight") { go(idx + 1); e.preventDefault(); }
     if (e.key === "Escape") { idx = null; hide(); }
   });
 }
 
-/* =====================================================================
-   Chart 1: kumulierte Kilometer – Ist, Plan, Vorjahr
-   ===================================================================== */
-function renderCumulative(M) {
-  const host = $("#chart-cum");
-  const W = Math.max(host.clientWidth, 280);
-  const H = W < 520 ? 250 : 310;
-  const m = { top: 26, right: 14, bottom: 26, left: 46 };
-  const pw = W - m.left - m.right;
-  const ph = H - m.top - m.bottom;
-  const { max: yMax, step } = niceScale(Math.max(M.goal, M.prevTotal, M.total) * 1.04);
-  const xAt = (i, days = M.days) => m.left + ((i + 1) / days) * pw;   // Ende von Tag i
-  const yAt = (v) => m.top + ph - (v / yMax) * ph;
-  const path = (values, xf) => `M${m.left},${yAt(0)}` +
-    values.map((v, i) => `L${xf(i).toFixed(1)},${yAt(v).toFixed(1)}`).join("");
-
-  const svg = s("svg", {
-    viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart-svg", tabindex: 0, role: "img",
-    "aria-label": `Kumulierte Kilometer ${M.year}: ${fmt0(M.total)} km gefahren, Plan bis heute ${fmt0(M.planNow)} km. Pfeiltasten wechseln den Tag.`,
-  });
-
-  for (let v = 0; v <= yMax + 1e-6; v += step) {
-    svg.append(s("line", { x1: m.left, x2: W - m.right, y1: yAt(v), y2: yAt(v), class: v === 0 ? "axis" : "grid" }));
-    svg.append(s("text", { x: m.left - 8, y: yAt(v), class: "tick", "text-anchor": "end", "dominant-baseline": "middle" }, fmt0(v)));
-  }
-  const every = pw / 12 < 34 ? 2 : 1;
-  for (let mo = 0; mo < 12; mo += every) {
-    const a = dayNumber(M.year, mo, 1) - M.start;
-    const b = dayNumber(M.year, mo + 1, 1) - M.start;
-    svg.append(s("text", { x: m.left + ((a + b) / 2 / M.days) * pw, y: H - 6, class: "tick", "text-anchor": "middle" }, MONTHS[mo]));
-  }
-
-  // Plan und Ziel
-  svg.append(s("line", { x1: m.left, y1: yAt(0), x2: W - m.right, y2: yAt(M.goal), class: "plan-line" }));
-  const goalText = `Ziel ${fmt0(M.goal)} km`;
-  const goalBox = { x1: W - m.right - goalText.length * 6.8, x2: W - m.right, y1: yAt(M.goal) - 21, y2: yAt(M.goal) - 5 };
-  const goalLabel = s("text", { x: W - m.right, y: yAt(M.goal) - 9, class: "label", "text-anchor": "end" }, goalText);
-  svg.append(goalLabel);
-
-  if (M.hasPrev) svg.append(s("path", { d: path(M.prevCum, (i) => xAt(i, M.prevDays)), class: "line prev" }));
-
-  if (M.lastIdx >= 0) {
-    const d = path(M.cum.slice(0, M.lastIdx + 1), (i) => xAt(i));
-    const ex = xAt(M.lastIdx);
-    const ey = yAt(M.cum[M.lastIdx]);
-    svg.append(s("path", { d: `${d}L${ex},${yAt(0)}Z`, class: "area cur" }));
-    svg.append(s("path", { d, class: "line cur" }));
-    svg.append(s("circle", { cx: ex, cy: ey, r: 4.5, class: "dot cur" }));
-    const text = `${fmt0(M.cum[M.lastIdx])} km`;
-    const tw = text.length * 7.6;
-    const roomRight = ex + 14 + tw < W - m.right;
-    const lx = roomRight ? ex + 10 : ex - 10;
-    const ly = roomRight ? ey + (M.delta >= 0 ? -6 : 16) : ey - 12;
-    svg.append(s("text", { x: lx, y: ly, class: "label strong", "text-anchor": roomRight ? "start" : "end" }, text));
-    // Ist-Wert ist die Hauptaussage: Ziel-Beschriftung weicht, wenn beide kollidieren
-    const box = { x1: roomRight ? lx : lx - tw, x2: roomRight ? lx + tw : lx, y1: ly - 13, y2: ly + 4 };
-    const overlap = box.x1 < goalBox.x2 && box.x2 > goalBox.x1 && box.y1 < goalBox.y2 && box.y2 > goalBox.y1;
-    if (overlap) goalLabel.remove();
-  }
-
-  // Hover-Ebene
-  const cross = s("line", { y1: m.top, y2: m.top + ph, class: "crosshair" });
-  const dots = { prev: s("circle", { r: 4, class: "dot prev" }), plan: s("circle", { r: 4, class: "dot plan" }), cur: s("circle", { r: 4.5, class: "dot cur" }) };
-  const hoverGroup = s("g", { display: "none" });
-  hoverGroup.append(cross, dots.plan, dots.prev, dots.cur);
-  svg.append(hoverGroup);
-
-  attachHover(svg, {
-    W, count: M.days,
-    initial: () => Math.max(M.lastIdx, 0),
-    indexAt: (px) => (px < m.left - 6 || px > W - m.right + 6 ? null : Math.round(((px - m.left) / pw) * M.days - 1)),
-    hide: () => { hoverGroup.setAttribute("display", "none"); tooltip.hide(); },
-    show: (i) => {
-      const x = xAt(i);
-      const plan = (M.goal * (i + 1)) / M.days;
-      const cur = i <= M.lastIdx ? M.cum[i] : null;
-      const prev = M.hasPrev ? M.prevCum[Math.min(i, M.prevDays - 1)] : null;
-      cross.setAttribute("x1", x); cross.setAttribute("x2", x);
-      const place = (dot, v) => {
-        dot.setAttribute("visibility", v == null ? "hidden" : "visible");
-        if (v != null) { dot.setAttribute("cx", x); dot.setAttribute("cy", yAt(v)); }
-      };
-      place(dots.cur, cur); place(dots.plan, plan); place(dots.prev, prev);
-      hoverGroup.removeAttribute("display");
-
-      const rows = [];
-      if (cur != null) rows.push({ key: "cur", value: `${fmt0(cur)} km`, name: String(M.year) });
-      rows.push({ key: "plan", value: `${fmt0(plan)} km`, name: "Plan" });
-      if (prev != null) rows.push({ key: "prev", value: `${fmt0(prev)} km`, name: String(M.year - 1) });
-      const note = cur != null ? `${signed(cur - plan)} km zum Plan` : null;
-      const r = svg.getBoundingClientRect();
-      const scale = r.width / W;
-      tooltip.show(r.left + x * scale, r.top + (m.top + ph * 0.35) * scale, fmtDay(M.start + i, { weekday: true }), rows, note);
-    },
-  });
-
-  host.replaceChildren(svg);
-  const legend = [h("span", { class: "legend-item" }, key("line cur"), String(M.year)),
-    h("span", { class: "legend-item" }, key("line plan"), "Plan")];
-  if (M.hasPrev) legend.push(h("span", { class: "legend-item" }, key("line prev"), String(M.year - 1)));
-  $("#legend-cum").replaceChildren(...legend);
-}
-
-/* =====================================================================
-   Chart 2: Monate – draußen und indoor gestapelt, Monatsplan als Strich
-   ===================================================================== */
 function barPath(x, y, w, ht, r) {
   r = Math.min(r, w / 2, ht);
   if (r <= 0) return `M${x},${y}h${w}v${ht}h${-w}Z`;
@@ -435,20 +559,27 @@ function barPath(x, y, w, ht, r) {
 
 function renderMonthly(M) {
   const host = $("#chart-month");
+  if (!M.rides.length) {
+    host.replaceChildren(h("p", { class: "empty" }, "Sobald die ersten Fahrten da sind, erscheinen hier die Monatskilometer."));
+    $("#legend-month").replaceChildren();
+    return;
+  }
   const W = Math.max(host.clientWidth, 280);
   const H = W < 520 ? 220 : 260;
   const m = { top: 22, right: 8, bottom: 26, left: 46 };
   const pw = W - m.left - m.right;
   const ph = H - m.top - m.bottom;
-  const { max: yMax, step } = niceScale(Math.max(...M.months.map((mo) => Math.max(mo.total, mo.plan))) * 1.1, 4);
+  const n = M.months.length;
+  const avg = M.avgPerMonth;
+  const { max: yMax, step } = niceScale(Math.max(...M.months.map((mo) => mo.total), avg || 0) * 1.1, 4);
   const yAt = (v) => m.top + ph - (v / yMax) * ph;
-  const band = pw / 12;
+  const band = pw / n;
   const bw = Math.min(24, band * 0.62);
   const GAP = 2;
 
   const svg = s("svg", {
     viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart-svg", tabindex: 0, role: "img",
-    "aria-label": "Kilometer pro Monat, draußen und indoor, mit Monatsplan. Pfeiltasten wechseln den Monat.",
+    "aria-label": "Kilometer pro Monat, draußen und indoor. Pfeiltasten wechseln den Monat.",
   });
   for (let v = 0; v <= yMax + 1e-6; v += step) {
     svg.append(s("line", { x1: m.left, x2: W - m.right, y1: yAt(v), y2: yAt(v), class: v === 0 ? "axis" : "grid" }));
@@ -469,23 +600,24 @@ function renderMonthly(M) {
       const ht = k > 0 ? sg.ht - GAP : sg.ht;          // Lücke zum Segment darunter
       if (ht > 0.5) g.append(s("path", { d: barPath(x0, sg.y, bw, ht, k === segs.length - 1 ? 4 : 0), class: `seg ${sg.cls}` }));
     });
-    const ext = clamp((band - bw) / 2 - 3, 0, 4);   // Planstriche benachbarter Monate berühren sich nicht
-    g.append(s("line", {
-      x1: x0 - ext, x2: x0 + bw + ext, y1: yAt(mo.plan), y2: yAt(mo.plan),
-      class: mo.started ? "plan-tick" : "plan-tick future",
-    }));
     if (mo.current && mo.total > 0) {
-      g.append(s("text", { x: cx, y: Math.min(yAt(mo.total), yAt(mo.plan)) - 8, class: "label strong", "text-anchor": "middle" }, fmt0(mo.total)));
+      g.append(s("text", { x: cx, y: yAt(mo.total) - 8, class: "label strong", "text-anchor": "middle" }, fmt0(mo.total)));
     }
     svg.append(g);
-    svg.append(s("text", { x: cx, y: H - 6, class: "tick", "text-anchor": "middle" }, band >= 30 ? mo.short : mo.short[0]));
+    const lbl = band >= 30 ? MONTHS[mo.m] : MONTHS[mo.m][0];
+    svg.append(s("text", { x: cx, y: H - 6, class: "tick", "text-anchor": "middle" }, lbl));
     return g;
   });
 
+  if (avg) {
+    svg.append(s("line", { x1: m.left, x2: W - m.right, y1: yAt(avg), y2: yAt(avg), class: "avg-line" }));
+    svg.append(s("text", { x: W - m.right, y: yAt(avg) - 6, class: "label", "text-anchor": "end" }, `Ø ${fmt0(avg)}`));
+  }
+
   attachHover(svg, {
-    W, count: 12,
+    W, count: n,
     initial: () => Math.max(M.months.findIndex((mo) => mo.current), 0),
-    indexAt: (px) => (px < m.left || px > W - m.right ? null : clamp(Math.floor((px - m.left) / band), 0, 11)),
+    indexAt: (px) => (px < m.left || px > W - m.right ? null : clamp(Math.floor((px - m.left) / band), 0, n - 1)),
     hide: () => { svg.classList.remove("hovering"); bars.forEach((b) => b.classList.remove("active")); tooltip.hide(); },
     show: (i) => {
       const mo = M.months[i];
@@ -493,53 +625,50 @@ function renderMonthly(M) {
       bars.forEach((b, k) => b.classList.toggle("active", k === i));
       const r = svg.getBoundingClientRect();
       const scale = r.width / W;
-      const rows = mo.started
-        ? [{ value: `${fmt0(mo.total)} km`, name: "gesamt" },
-          { key: "out", value: `${fmt0(mo.out)} km`, name: "draußen" },
-          { key: "in", value: `${fmt0(mo.inn)} km`, name: "indoor" },
-          { key: "plan", value: `${fmt0(mo.plan)} km`, name: "Monatsplan" }]
-        : [{ key: "plan", value: `${fmt0(mo.plan)} km`, name: "Monatsplan" }];
-      const note = mo.started && !mo.current ? `${signed(mo.total - mo.plan)} km zum Monatsplan` : null;
+      const rows = mo.future ? [] : [
+        { value: `${fmt0(mo.total)} km`, name: "gesamt" },
+        { key: "out", value: `${fmt0(mo.out)} km`, name: "draußen" },
+        { key: "in", value: `${fmt0(mo.inn)} km`, name: "indoor" },
+      ];
+      const note = mo.future ? "noch nicht gefahren"
+        : avg && !mo.current ? `${signed(mo.total - avg)} km zum Durchschnitt` : null;
       tooltip.show(r.left + (m.left + band * (i + 0.5)) * scale,
-        r.top + Math.min(yAt(mo.total), yAt(mo.plan)) * scale, `${mo.name} ${M.year}`, rows, note);
+        r.top + yAt(Math.max(mo.total, avg || 0)) * scale, `${MONTHS_LONG[mo.m]} ${mo.y}`, rows, note);
     },
   });
 
   host.replaceChildren(svg);
-  $("#legend-month").replaceChildren(
+  const legend = [
     h("span", { class: "legend-item" }, key("rect out"), "draußen"),
     h("span", { class: "legend-item" }, key("rect in"), "indoor"),
-    h("span", { class: "legend-item" }, key("tick plan"), "Monatsplan"),
-  );
+  ];
+  if (avg) legend.push(h("span", { class: "legend-item" }, key("tick plan"), "Ø pro Monat"));
+  $("#legend-month").replaceChildren(...legend);
 }
 
 function renderMonthTable(M) {
-  const head = h("tr", {}, ["Monat", "draußen", "indoor", "gesamt", "Plan", "kumuliert", "Plan kumuliert"]
+  const head = h("tr", {}, ["Monat", "draußen", "indoor", "gesamt"]
     .map((t, i) => h("th", { class: i ? "num" : null, scope: "col" }, t)));
-  const rows = M.months.map((mo) => h("tr", {},
-    h("td", {}, mo.name),
-    ...(mo.started
-      ? [mo.out, mo.inn, mo.total, mo.plan, mo.cum, mo.planCum].map((v) => h("td", { class: "num" }, fmt0(v)))
-      : [h("td", { class: "num" }, "–"), h("td", { class: "num" }, "–"), h("td", { class: "num" }, "–"),
-        h("td", { class: "num" }, fmt0(mo.plan)), h("td", { class: "num" }, "–"), h("td", { class: "num" }, fmt0(mo.planCum))])));
-  const foot = h("tr", {}, h("td", {}, "Summe"),
-    ...[M.outdoor, M.indoor, M.total, M.goal].map((v) => h("td", { class: "num" }, fmt0(v))),
-    h("td", {}), h("td", {}));
+  const rows = M.months.filter((mo) => !mo.future).map((mo) => h("tr", {},
+    h("td", {}, `${MONTHS_LONG[mo.m]} ${mo.y}`),
+    ...[mo.out, mo.inn, mo.total].map((v) => h("td", { class: "num" }, fmt0(v)))));
+  const foot = h("tr", {}, h("td", {}, "Seit Start"),
+    ...[M.outdoor, M.indoor, M.total].map((v) => h("td", { class: "num" }, fmt0(v))));
   $("#table-month").replaceChildren(h("thead", {}, head), h("tbody", {}, rows), h("tfoot", {}, foot));
 }
 
 /* =====================================================================
-   Indoor/draußen, Meilensteine, letzte Fahrten, Fußzeile
+   Indoor/draußen, letzte Fahrten, Fußzeile
    ===================================================================== */
 function renderSplit(M) {
   const box = $("#split");
   if (M.total <= 0) {
-    box.replaceChildren(h("p", { class: "meta", style: "margin-top:12px" }, "Noch keine Fahrten in diesem Jahr."));
+    box.replaceChildren(h("p", { class: "empty" }, "Noch keine Fahrten seit dem Start."));
     return;
   }
   const parts = [
     { cls: "out", name: "draußen", km: M.outdoor },
-    { cls: "in", name: "indoor (Zwift)", km: M.indoor },
+    { cls: "in", name: "indoor (Rolle)", km: M.indoor },
   ];
   const pctOf = (v) => (v / M.total) * 100;
   const bar = h("div", { class: "seg-bar", role: "img",
@@ -548,7 +677,6 @@ function renderSplit(M) {
   const legend = h("ul", { class: "split-legend" }, parts.map((p) => h("li", {},
     key(`rect ${p.cls}`), h("span", {}, p.name), h("span", { class: "num" }, `${fmt0(p.km)} km`),
     h("span", { class: "pct" }, `${fmt0(pctOf(p.km))} %`))));
-
   const L = M.longest;
   const stats = h("dl", { class: "stats" },
     h("div", {}, h("dt", {}, "Fahrten"), h("dd", {}, fmt0(M.rides.length))),
@@ -559,20 +687,10 @@ function renderSplit(M) {
   box.replaceChildren(bar, legend, stats);
 }
 
-function renderMilestones(M) {
-  const nextIdx = M.milestones.findIndex((ms) => ms.day == null);
-  $("#milestones").replaceChildren(...M.milestones.map((ms, i) => {
-    const cls = ms.day != null ? "done" : i === nextIdx ? "next" : "todo";
-    const sub = ms.day != null ? fmtDay(ms.day, { short: true })
-      : i === nextIdx ? `noch ${fmt0(ms.km - M.total)} km` : "";
-    return h("li", { class: cls }, h("strong", {}, `${fmt0(ms.km)} km`), h("small", {}, sub || " "));
-  }));
-}
-
 function renderRecent(M) {
   const table = $("#recent");
   if (!M.recent.length) {
-    table.replaceChildren(h("tbody", {}, h("tr", {}, h("td", {}, "Noch keine Fahrten."))));
+    table.replaceChildren(h("tbody", {}, h("tr", {}, h("td", {}, "Noch keine Fahrten seit dem Start."))));
     return;
   }
   table.replaceChildren(
@@ -587,37 +705,34 @@ function renderRecent(M) {
       h("td", { class: "num" }, fmt0(r.hm))))));
 }
 
-function renderFooter(data) {
+function renderFooter(data, route) {
   const src = data.source === "demo" ? "Demodaten" : "Strava";
   const dup = data.duplicates_ignored ? ` · ${data.duplicates_ignored} doppelte Aufzeichnungen nicht gezählt` : "";
-  $("#footer").textContent = `Quelle: ${src}${dup}`;
+  $("#footer").textContent = `Quelle: ${src}${dup} · Route: ${route.legs.length} Etappen, Überfahrten zählen mit`;
 }
 
 /* =====================================================================
    Laden & Aktualisieren
    ===================================================================== */
+const ROUTE = buildRoute(window.ROUTE_POINTS);
 const state = { data: null, model: null, loadedAt: 0, width: 0 };
-
-function renderCharts() {
-  if (!state.model) return;
-  renderCumulative(state.model);
-  renderMonthly(state.model);
-}
 
 function renderAll() {
   const data = state.data;
-  const M = buildModel(data, new Date());
+  const M = buildModel(data, ROUTE, new Date());
   state.model = M;
-  renderHeader(M, data);
+  renderHeader(M, ROUTE, data);
   renderNotices(data);
-  renderHero(M);
+  renderHero(M, ROUTE);
+  renderRouteBar(M, ROUTE);
   renderTiles(M);
-  renderCharts();
-  renderMonthTable(M);
+  renderStations(M, ROUTE);
   renderSplit(M);
-  renderMilestones(M);
+  renderMonthly(M);
+  renderMonthTable(M);
   renderRecent(M);
-  renderFooter(data);
+  renderFooter(data, ROUTE);
+  if (initGlobe()) renderGlobeData(M, ROUTE);
 }
 
 async function load() {
@@ -636,15 +751,20 @@ async function load() {
   }
 }
 
+$("#recenter").addEventListener("click", () => centerOnBike());
+$("#stations-toggle").addEventListener("click", () => {
+  stationsView.all = !stationsView.all;
+  if (state.model) renderStations(state.model, ROUTE);
+});
 new ResizeObserver(() => {
-  const w = $("#chart-cum").clientWidth;
+  const w = $("#chart-month").clientWidth;
   if (w && w !== state.width) {
     state.width = w;
     tooltip.hide();
-    renderCharts();
+    if (state.model) { renderMonthly(state.model); renderRouteBar(state.model, ROUTE); }
   }
-}).observe($("#chart-cum"));
-
+}).observe($("#chart-month"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyGlobeTheme);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && Date.now() - state.loadedAt > 10 * 60e3) load();
 });

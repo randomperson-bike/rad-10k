@@ -3,47 +3,63 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>10.000 km</title>
+  <title>Einmal um die Welt</title>
   <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="10.000 km">
+  <meta name="apple-mobile-web-app-title" content="Um die Welt">
   <meta name="robots" content="noindex">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <!-- ?v= bei Änderungen hochzählen, damit Browser keine alte Version aus dem Cache nehmen -->
+  <link rel="stylesheet" href="style.css?v=2">
+  <!-- 3D-Globus (globe.gl, enthält three.js) und Ländergrenzen -->
+  <script src="https://cdn.jsdelivr.net/npm/globe.gl@2/dist/globe.gl.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js" defer></script>
+  <script src="route.js?v=2" defer></script>
+  <script src="app.js?v=2" defer></script>
 </head>
 <body>
   <main id="app">
     <header class="top">
-      <h1 id="title">10.000 km</h1>
+      <h1>Einmal um die Welt</h1>
       <p class="meta" id="updated">Lade Daten …</p>
     </header>
 
     <div id="notices"></div>
 
     <section class="card hero" aria-labelledby="hero-label">
-      <p class="eyebrow" id="hero-label">Gefahren</p>
-      <p class="hero-figure"><span id="total">–</span><span class="unit">km</span></p>
-      <p class="hero-sub" id="hero-sub"></p>
-      <div class="meter" id="meter" role="img">
-        <div class="meter-fill" id="meter-fill"></div>
-        <div class="meter-plan" id="meter-plan"><span id="meter-plan-label"></span></div>
+      <div class="hero-text">
+        <p class="eyebrow" id="hero-label">Gefahren</p>
+        <p class="hero-figure"><span id="total">–</span><span class="unit">km</span></p>
+        <p class="hero-sub" id="hero-sub"></p>
+        <p class="status" id="status"></p>
+        <p class="where" id="where"></p>
       </div>
-      <p class="status" id="status"></p>
+      <div class="globe-wrap">
+        <div class="globe" id="globe" role="img" aria-label="3D-Weltkugel mit Route und aktueller Position"></div>
+        <button type="button" class="globe-btn" id="recenter">Zum Fahrrad</button>
+      </div>
+      <div class="route-bar" id="route-bar"></div>
     </section>
 
     <section class="tiles" id="tiles" aria-label="Kennzahlen"></section>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>Kilometer über das Jahr</h2>
-        <div class="legend" id="legend-cum"></div>
-      </div>
-      <div class="chart" id="chart-cum"></div>
-    </section>
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Stationen</h2>
+          <span class="meta" id="stations-meta"></span>
+        </div>
+        <ol class="stations" id="stations"></ol>
+        <button type="button" class="link-btn" id="stations-toggle"></button>
+      </section>
+      <section class="card">
+        <h2>Indoor und draußen</h2>
+        <div id="split"></div>
+      </section>
+    </div>
 
     <section class="card">
       <div class="card-head">
@@ -56,17 +72,6 @@
         <div class="table-wrap"><table id="table-month"></table></div>
       </details>
     </section>
-
-    <div class="grid-2">
-      <section class="card">
-        <h2>Indoor und draußen</h2>
-        <div id="split"></div>
-      </section>
-      <section class="card">
-        <h2>Meilensteine</h2>
-        <ol class="milestones" id="milestones"></ol>
-      </section>
-    </div>
 
     <section class="card">
       <h2>Letzte Fahrten</h2>
